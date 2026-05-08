@@ -9,10 +9,8 @@ trigger:
       - README.md
       - docs/*
 
-# No trigger for pull requests - manual approval required
 pr: none
 
-# RUNTIME PARAMETER - SELECT ENVIRONMENT
 parameters:
   - name: environment
     displayName: 'Select Environment'
@@ -26,47 +24,57 @@ pool:
   vmImage: 'ubuntu-latest'
 
 variables:
-  - group: terraform-variables  # Create this variable group in Azure DevOps
+  - group: terraform-variables
   - name: workingDirectory
     value: '$(System.DefaultWorkingDirectory)'
   - name: terraformVersion
     value: '1.5.0'
+  - name: azureSubscription
+    value: 'Azure subscription 1'
 
 stages:
+  # ============================================
   # STAGE 1: TERRAFORM PLAN
+  # ============================================
   - stage: TerraformPlan
-    displayName: 'Terraform Plan'
+    displayName: 'Terraform Plan - ${{ parameters.environment }}'
     jobs:
       - job: Plan
-        displayName: 'Run Terraform Plan'
+        displayName: 'Run Terraform Plan - ${{ parameters.environment }}'
         steps:
           - checkout: self
             displayName: 'Checkout Repository'
 
-          - task: TerraformInstaller@0
+          - task: Bash@3
             displayName: 'Install Terraform'
             inputs:
-              terraformVersion: $(terraformVersion)
+              targetType: 'inline'
+              script: |
+                echo "Installing Terraform $(terraformVersion)..."
+                wget -q https://releases.hashicorp.com/terraform/$(terraformVersion)/terraform_$(terraformVersion)_linux_amd64.zip
+                unzip -q terraform_$(terraformVersion)_linux_amd64.zip
+                sudo mv terraform /usr/local/bin/
+                terraform version
 
           - task: AzureCLI@2
             displayName: 'Terraform Init'
             inputs:
-              azureSubscription: 'Azure subscription 1'  # Change this to your service connection name
+              azureSubscription: $(azureSubscription)
               scriptType: 'bash'
               scriptLocation: 'inlineScript'
               workingDirectory: $(workingDirectory)
               inlineScript: |
-                echo "Initializing Terraform..."
+                echo "Initializing Terraform for environment: ${{ parameters.environment }}"
                 terraform init \
                   -backend-config="resource_group_name=$(TF_STATE_RESOURCE_GROUP)" \
                   -backend-config="storage_account_name=$(TF_STATE_STORAGE_ACCOUNT)" \
                   -backend-config="container_name=$(TF_STATE_CONTAINER_NAME)" \
-                  -backend-config="key=$(TF_STATE_KEY)"
+                  -backend-config="key=${{ parameters.environment }}/terraform.tfstate"
 
           - task: AzureCLI@2
             displayName: 'Terraform Validate'
             inputs:
-              azureSubscription: 'Azure-ServiceConnection'
+              azureSubscription: $(azureSubscription)
               scriptType: 'bash'
               scriptLocation: 'inlineScript'
               workingDirectory: $(workingDirectory)
@@ -75,44 +83,54 @@ stages:
                 terraform validate
 
           - task: AzureCLI@2
-            displayName: 'Terraform Plan'
+            displayName: 'Terraform Plan - ${{ parameters.environment }}'
             inputs:
-              azureSubscription: 'Azure-ServiceConnection'
+              azureSubscription: $(azureSubscription)
               scriptType: 'bash'
               scriptLocation: 'inlineScript'
               workingDirectory: $(workingDirectory)
               inlineScript: |
-                echo "Running Terraform Plan..."
+                echo "Running Terraform Plan for: ${{ parameters.environment }}"
+                echo "Using tfvars file: env/${{ parameters.environment }}/terraform.tfvars"
+                
+                if [ ! -f "env/${{ parameters.environment }}/terraform.tfvars" ]; then
+                  echo "ERROR: terraform.tfvars not found at env/${{ parameters.environment }}/terraform.tfvars"
+                  exit 1
+                fi
+                
                 terraform plan \
-                  -var-file="env/$(ENVIRONMENT)/terraform.tfvars" \
+                  -var-file="env/${{ parameters.environment }}/terraform.tfvars" \
                   -out=tfplan
             env:
               TF_VAR_sql_admin_username: $(SQL_ADMIN_USERNAME)
               TF_VAR_sql_admin_password: $(SQL_ADMIN_PASSWORD)
+              TF_VAR_environment: ${{ parameters.environment }}
 
           - task: PublishPipelineArtifact@1
             displayName: 'Publish Plan Artifact'
             inputs:
               targetPath: '$(workingDirectory)/tfplan'
-              artifact: 'terraform-plan'
+              artifact: 'terraform-plan-${{ parameters.environment }}'
               publishLocation: 'pipeline'
 
           - task: PublishPipelineArtifact@1
             displayName: 'Publish Terraform Files'
             inputs:
               targetPath: '$(workingDirectory)'
-              artifact: 'terraform-files'
+              artifact: 'terraform-files-${{ parameters.environment }}'
               publishLocation: 'pipeline'
 
+  # ============================================
   # STAGE 2: TERRAFORM APPLY
+  # ============================================
   - stage: TerraformApply
-    displayName: 'Terraform Apply'
+    displayName: 'Terraform Apply - ${{ parameters.environment }}'
     dependsOn: TerraformPlan
     condition: succeeded()
     jobs:
       - deployment: Apply
-        displayName: 'Run Terraform Apply'
-        environment: 'production'  # Requires manual approval - configure in Azure DevOps
+        displayName: 'Run Terraform Apply - ${{ parameters.environment }}'
+        environment: '${{ parameters.environment }}'
         strategy:
           runOnce:
             deploy:
@@ -122,58 +140,67 @@ stages:
                 - task: DownloadPipelineArtifact@2
                   displayName: 'Download Terraform Files'
                   inputs:
-                    artifact: 'terraform-files'
+                    artifact: 'terraform-files-${{ parameters.environment }}'
                     path: $(Pipeline.Workspace)/terraform
 
                 - task: DownloadPipelineArtifact@2
                   displayName: 'Download Plan Artifact'
                   inputs:
-                    artifact: 'terraform-plan'
+                    artifact: 'terraform-plan-${{ parameters.environment }}'
                     path: $(Pipeline.Workspace)/terraform
 
-                - task: TerraformInstaller@0
+                - task: Bash@3
                   displayName: 'Install Terraform'
                   inputs:
-                    terraformVersion: $(terraformVersion)
+                    targetType: 'inline'
+                    script: |
+                      echo "Installing Terraform $(terraformVersion)..."
+                      wget -q https://releases.hashicorp.com/terraform/$(terraformVersion)/terraform_$(terraformVersion)_linux_amd64.zip
+                      unzip -q terraform_$(terraformVersion)_linux_amd64.zip
+                      sudo mv terraform /usr/local/bin/
+                      terraform version
 
                 - task: AzureCLI@2
                   displayName: 'Terraform Init'
                   inputs:
-                    azureSubscription: 'Azure-ServiceConnection'
+                    azureSubscription: $(azureSubscription)
                     scriptType: 'bash'
                     scriptLocation: 'inlineScript'
                     workingDirectory: $(Pipeline.Workspace)/terraform
                     inlineScript: |
-                      echo "Re-initializing Terraform..."
+                      echo "Re-initializing Terraform for: ${{ parameters.environment }}"
                       terraform init \
                         -backend-config="resource_group_name=$(TF_STATE_RESOURCE_GROUP)" \
                         -backend-config="storage_account_name=$(TF_STATE_STORAGE_ACCOUNT)" \
                         -backend-config="container_name=$(TF_STATE_CONTAINER_NAME)" \
-                        -backend-config="key=$(TF_STATE_KEY)"
+                        -backend-config="key=${{ parameters.environment }}/terraform.tfstate"
 
                 - task: AzureCLI@2
-                  displayName: 'Terraform Apply'
+                  displayName: 'Terraform Apply - ${{ parameters.environment }}'
                   inputs:
-                    azureSubscription: 'Azure-ServiceConnection'
+                    azureSubscription: $(azureSubscription)
                     scriptType: 'bash'
                     scriptLocation: 'inlineScript'
                     workingDirectory: $(Pipeline.Workspace)/terraform
                     inlineScript: |
-                      echo "Applying Terraform Plan..."
+                      echo "===================="
+                      echo "Applying Terraform for environment: ${{ parameters.environment }}"
+                      echo "===================="
                       terraform apply -auto-approve tfplan
                   env:
                     TF_VAR_sql_admin_username: $(SQL_ADMIN_USERNAME)
                     TF_VAR_sql_admin_password: $(SQL_ADMIN_PASSWORD)
+                    TF_VAR_environment: ${{ parameters.environment }}
 
                 - task: AzureCLI@2
                   displayName: 'Terraform Output'
                   inputs:
-                    azureSubscription: 'Azure-ServiceConnection'
+                    azureSubscription: $(azureSubscription)
                     scriptType: 'bash'
                     scriptLocation: 'inlineScript'
                     workingDirectory: $(Pipeline.Workspace)/terraform
                     inlineScript: |
                       echo "===================="
-                      echo "Terraform Outputs:"
+                      echo "Terraform Outputs - ${{ parameters.environment }}:"
                       echo "===================="
-                      terraform output
+                      terraform output -json | jq .
