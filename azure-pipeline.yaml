@@ -1,0 +1,179 @@
+# azure-pipeline.yml
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+  paths:
+    exclude:
+      - README.md
+      - docs/*
+
+# No trigger for pull requests - manual approval required
+pr: none
+
+# RUNTIME PARAMETER - SELECT ENVIRONMENT
+parameters:
+  - name: environment
+    displayName: 'Select Environment'
+    type: string
+    default: 'dev'
+    values:
+      - dev
+      - prod
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  - group: terraform-variables  # Create this variable group in Azure DevOps
+  - name: workingDirectory
+    value: '$(System.DefaultWorkingDirectory)'
+  - name: terraformVersion
+    value: '1.5.0'
+
+stages:
+  # STAGE 1: TERRAFORM PLAN
+  - stage: TerraformPlan
+    displayName: 'Terraform Plan'
+    jobs:
+      - job: Plan
+        displayName: 'Run Terraform Plan'
+        steps:
+          - checkout: self
+            displayName: 'Checkout Repository'
+
+          - task: TerraformInstaller@0
+            displayName: 'Install Terraform'
+            inputs:
+              terraformVersion: $(terraformVersion)
+
+          - task: AzureCLI@2
+            displayName: 'Terraform Init'
+            inputs:
+              azureSubscription: 'Azure subscription 1'  # Change this to your service connection name
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              workingDirectory: $(workingDirectory)
+              inlineScript: |
+                echo "Initializing Terraform..."
+                terraform init \
+                  -backend-config="resource_group_name=$(TF_STATE_RESOURCE_GROUP)" \
+                  -backend-config="storage_account_name=$(TF_STATE_STORAGE_ACCOUNT)" \
+                  -backend-config="container_name=$(TF_STATE_CONTAINER_NAME)" \
+                  -backend-config="key=$(TF_STATE_KEY)"
+
+          - task: AzureCLI@2
+            displayName: 'Terraform Validate'
+            inputs:
+              azureSubscription: 'Azure-ServiceConnection'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              workingDirectory: $(workingDirectory)
+              inlineScript: |
+                echo "Validating Terraform configuration..."
+                terraform validate
+
+          - task: AzureCLI@2
+            displayName: 'Terraform Plan'
+            inputs:
+              azureSubscription: 'Azure-ServiceConnection'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              workingDirectory: $(workingDirectory)
+              inlineScript: |
+                echo "Running Terraform Plan..."
+                terraform plan \
+                  -var-file="env/$(ENVIRONMENT)/terraform.tfvars" \
+                  -out=tfplan
+            env:
+              TF_VAR_sql_admin_username: $(SQL_ADMIN_USERNAME)
+              TF_VAR_sql_admin_password: $(SQL_ADMIN_PASSWORD)
+
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish Plan Artifact'
+            inputs:
+              targetPath: '$(workingDirectory)/tfplan'
+              artifact: 'terraform-plan'
+              publishLocation: 'pipeline'
+
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish Terraform Files'
+            inputs:
+              targetPath: '$(workingDirectory)'
+              artifact: 'terraform-files'
+              publishLocation: 'pipeline'
+
+  # STAGE 2: TERRAFORM APPLY
+  - stage: TerraformApply
+    displayName: 'Terraform Apply'
+    dependsOn: TerraformPlan
+    condition: succeeded()
+    jobs:
+      - deployment: Apply
+        displayName: 'Run Terraform Apply'
+        environment: 'production'  # Requires manual approval - configure in Azure DevOps
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: none
+
+                - task: DownloadPipelineArtifact@2
+                  displayName: 'Download Terraform Files'
+                  inputs:
+                    artifact: 'terraform-files'
+                    path: $(Pipeline.Workspace)/terraform
+
+                - task: DownloadPipelineArtifact@2
+                  displayName: 'Download Plan Artifact'
+                  inputs:
+                    artifact: 'terraform-plan'
+                    path: $(Pipeline.Workspace)/terraform
+
+                - task: TerraformInstaller@0
+                  displayName: 'Install Terraform'
+                  inputs:
+                    terraformVersion: $(terraformVersion)
+
+                - task: AzureCLI@2
+                  displayName: 'Terraform Init'
+                  inputs:
+                    azureSubscription: 'Azure-ServiceConnection'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    workingDirectory: $(Pipeline.Workspace)/terraform
+                    inlineScript: |
+                      echo "Re-initializing Terraform..."
+                      terraform init \
+                        -backend-config="resource_group_name=$(TF_STATE_RESOURCE_GROUP)" \
+                        -backend-config="storage_account_name=$(TF_STATE_STORAGE_ACCOUNT)" \
+                        -backend-config="container_name=$(TF_STATE_CONTAINER_NAME)" \
+                        -backend-config="key=$(TF_STATE_KEY)"
+
+                - task: AzureCLI@2
+                  displayName: 'Terraform Apply'
+                  inputs:
+                    azureSubscription: 'Azure-ServiceConnection'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    workingDirectory: $(Pipeline.Workspace)/terraform
+                    inlineScript: |
+                      echo "Applying Terraform Plan..."
+                      terraform apply -auto-approve tfplan
+                  env:
+                    TF_VAR_sql_admin_username: $(SQL_ADMIN_USERNAME)
+                    TF_VAR_sql_admin_password: $(SQL_ADMIN_PASSWORD)
+
+                - task: AzureCLI@2
+                  displayName: 'Terraform Output'
+                  inputs:
+                    azureSubscription: 'Azure-ServiceConnection'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    workingDirectory: $(Pipeline.Workspace)/terraform
+                    inlineScript: |
+                      echo "===================="
+                      echo "Terraform Outputs:"
+                      echo "===================="
+                      terraform output
