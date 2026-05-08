@@ -63,8 +63,26 @@ stages:
               scriptType: 'bash'
               scriptLocation: 'inlineScript'
               workingDirectory: $(workingDirectory)
+              addSpnToEnvironment: true  # ← CRITICAL: This exposes SP credentials
               inlineScript: |
-                echo "Initializing Terraform for environment: ${{ parameters.environment }}"
+                echo "==================================="
+                echo "Terraform Init - ${{ parameters.environment }}"
+                echo "==================================="
+                
+                echo "Setting up Azure authentication for Terraform..."
+                export ARM_CLIENT_ID=$servicePrincipalId
+                export ARM_CLIENT_SECRET=$servicePrincipalKey
+                export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+                export ARM_TENANT_ID=$tenantId
+                
+                echo "Backend Configuration:"
+                echo "  Resource Group: $(TF_STATE_RESOURCE_GROUP)"
+                echo "  Storage Account: $(TF_STATE_STORAGE_ACCOUNT)"
+                echo "  Container: $(TF_STATE_CONTAINER_NAME)"
+                echo "  State Key: ${{ parameters.environment }}/terraform.tfstate"
+                
+                echo ""
+                echo "Initializing Terraform..."
                 terraform init \
                   -backend-config="resource_group_name=$(TF_STATE_RESOURCE_GROUP)" \
                   -backend-config="storage_account_name=$(TF_STATE_STORAGE_ACCOUNT)" \
@@ -78,7 +96,13 @@ stages:
               scriptType: 'bash'
               scriptLocation: 'inlineScript'
               workingDirectory: $(workingDirectory)
+              addSpnToEnvironment: true
               inlineScript: |
+                export ARM_CLIENT_ID=$servicePrincipalId
+                export ARM_CLIENT_SECRET=$servicePrincipalKey
+                export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+                export ARM_TENANT_ID=$tenantId
+                
                 echo "Validating Terraform configuration..."
                 terraform validate
 
@@ -89,7 +113,13 @@ stages:
               scriptType: 'bash'
               scriptLocation: 'inlineScript'
               workingDirectory: $(workingDirectory)
+              addSpnToEnvironment: true
               inlineScript: |
+                export ARM_CLIENT_ID=$servicePrincipalId
+                export ARM_CLIENT_SECRET=$servicePrincipalKey
+                export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+                export ARM_TENANT_ID=$tenantId
+                
                 echo "Running Terraform Plan for: ${{ parameters.environment }}"
                 echo "Using tfvars file: env/${{ parameters.environment }}/terraform.tfvars"
                 
@@ -167,7 +197,13 @@ stages:
                     scriptType: 'bash'
                     scriptLocation: 'inlineScript'
                     workingDirectory: $(Pipeline.Workspace)/terraform
+                    addSpnToEnvironment: true
                     inlineScript: |
+                      export ARM_CLIENT_ID=$servicePrincipalId
+                      export ARM_CLIENT_SECRET=$servicePrincipalKey
+                      export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+                      export ARM_TENANT_ID=$tenantId
+                      
                       echo "Re-initializing Terraform for: ${{ parameters.environment }}"
                       terraform init \
                         -backend-config="resource_group_name=$(TF_STATE_RESOURCE_GROUP)" \
@@ -182,7 +218,13 @@ stages:
                     scriptType: 'bash'
                     scriptLocation: 'inlineScript'
                     workingDirectory: $(Pipeline.Workspace)/terraform
+                    addSpnToEnvironment: true
                     inlineScript: |
+                      export ARM_CLIENT_ID=$servicePrincipalId
+                      export ARM_CLIENT_SECRET=$servicePrincipalKey
+                      export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+                      export ARM_TENANT_ID=$tenantId
+                      
                       echo "===================="
                       echo "Applying Terraform for environment: ${{ parameters.environment }}"
                       echo "===================="
@@ -199,7 +241,13 @@ stages:
                     scriptType: 'bash'
                     scriptLocation: 'inlineScript'
                     workingDirectory: $(Pipeline.Workspace)/terraform
+                    addSpnToEnvironment: true
                     inlineScript: |
+                      export ARM_CLIENT_ID=$servicePrincipalId
+                      export ARM_CLIENT_SECRET=$servicePrincipalKey
+                      export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+                      export ARM_TENANT_ID=$tenantId
+                      
                       echo "===================="
                       echo "Terraform Outputs - ${{ parameters.environment }}:"
                       echo "===================="
